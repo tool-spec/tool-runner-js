@@ -1,80 +1,109 @@
 import * as fs from 'fs';
-import { unparse } from 'papaparse';
+import * as path from 'path';
 
-import { ToolConfig } from "./models/ToolConfig"
+import { ToolConfig, DataConfig } from './models/ToolConfig';
 
-export const buildParameterFile = (args: any, inDir: string, toolConfig: ToolConfig): string => {
-    // build the params object
-    const params: any = {}
-
-    // iterate through all arguments
-    Object.entries(args).forEach(([paramName, paramValue]) => {
-        // get the paramName
-        const paramConfig = toolConfig.parameters[paramName];
-
-        if (paramConfig.type === 'file') {
-            // matrix
-            if (Array.isArray(paramValue) && paramValue.every(r => Array.isArray(r))) {
-                // 2D matrix
-                if (paramValue.every(row => row.every((cell: any) => typeof cell === 'number'))) {
-                    // create a dat matrix
-                    const matrix_rows = paramValue.map((row: number[]) => row.map(cell => cell.toPrecision()).join(' '))
-                    const matrix = matrix_rows.join('\r\n')
-                    
-                    // write the file and save
-                    fs.writeFileSync(`${inDir}/${paramName}.dat`, matrix)
-                    params[paramName] = `/in/${paramName}.dat`
-                }
-                // CSV
-                else if (Array.isArray(paramValue) && paramValue.every(r => typeof r === 'object')) {
-                    const csv = unparse(paramValue)
-
-                    // write
-                    fs.writeFileSync(`${inDir}/${paramName}.csv`, csv)
-                    params[paramName] = `/in/${paramName}.csv`
-                }
-            } else if (typeof paramValue === 'string') {
-                // this is an existing file ==> copy
-                if (fs.existsSync(paramValue)) {
-                    // copy the file and save
-                    fs.copyFileSync(paramValue, `${inDir}/${paramName}.${paramValue.split('.').pop()}`)
-                    params[paramName] = `/in/${paramName}.${paramValue.split('.').pop()}`
-                } 
-                
-                // this is base64 encoded payload
-                else if (paramValue.includes(';base64,')) {
-                    // split and get the payload
-                    const [mime, payload] = paramValue.substring(5).split(';base64,')
-                    const fname = `${paramName}.${mime.split('/').pop()}`    // here a lookup dict could be implemented
-
-                    // write the file
-                    fs.writeFileSync(`${inDir}/${fname}`, payload, {encoding: 'base64'})
-                    params[paramName] = `/in/${fname}`
-                } 
-                
-                // this is assumed to be a text file
-                else {
-                    // plain text file is assumed
-                    fs.writeFileSync(`${inDir}/${paramName}.txt`, paramValue)
-                    params[paramName] = `/in/${paramName}.txt`
-                }
-
-            } 
-            else {
-                // just serialize it
-                fs.writeFileSync(`${inDir}/${paramName}.json`, JSON.stringify(paramValue))
-                params[paramName] = `/in/${paramName}.json`
-            }
-
-        } else {
-            params[paramName] = paramValue;
-        }    
-    })
-
-    // write the file
-    const parameters: any = {}
-    parameters[toolConfig.name] = params
-    fs.writeFileSync(`${inDir}/parameters.json`, JSON.stringify(parameters, null, 4))
-
-    return `${inDir}/parameters.json`
+export class InputValidationError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'InputValidationError';
+        Object.setPrototypeOf(this, InputValidationError.prototype);
+    }
 }
+
+const getDataConfigMap = (toolConfig: ToolConfig): {[name: string]: DataConfig} => {
+    const dataSpec = toolConfig.data;
+
+    if (!dataSpec) {
+        return {};
+    }
+
+    if (Array.isArray(dataSpec)) {
+        return dataSpec.reduce((acc, name) => {
+            acc[name] = {};
+            return acc;
+        }, {} as {[name: string]: DataConfig});
+    }
+
+    return dataSpec;
+};
+
+const listAllowed = (names: string[]): string => {
+    return names.length > 0 ? names.join(', ') : '(none)';
+};
+
+const mapDataInput = (name: string, value: any, inDir: string): string => {
+    if (typeof value !== 'string') {
+        throw new InputValidationError(`Invalid data input '${name}': expected a file path string or '/in/...' reference.`);
+    }
+
+    if (value.startsWith('/in/')) {
+        return value;
+    }
+
+    if (!fs.existsSync(value) || !fs.statSync(value).isFile()) {
+        throw new InputValidationError(`Invalid data input '${name}': path '${value}' does not exist or is not a file.`);
+    }
+
+    const extension = path.extname(value);
+    const targetName = `${name}${extension}`;
+    const targetPath = path.join(inDir, targetName);
+
+    fs.copyFileSync(value, targetPath);
+    return `/in/${targetName}`;
+};
+
+export const buildInputFile = (args: any, inDir: string, toolConfig: ToolConfig): string => {
+    const parameters: {[name: string]: any} = {};
+    const data: {[name: string]: string} = {};
+
+    const parameterConfig = toolConfig.parameters || {};
+    const dataConfig = getDataConfigMap(toolConfig);
+
+    const allowedParameterNames = Object.keys(parameterConfig);
+    const allowedDataNames = Object.keys(dataConfig);
+
+    const inputArgs = args || {};
+    Object.entries(inputArgs).forEach(([name, value]) => {
+        if (Object.prototype.hasOwnProperty.call(parameterConfig, name)) {
+            parameters[name] = value;
+            return;
+        }
+
+        if (Object.prototype.hasOwnProperty.call(dataConfig, name)) {
+            data[name] = mapDataInput(name, value, inDir);
+            return;
+        }
+
+        throw new InputValidationError(
+            `Invalid input key '${name}'. Allowed parameters: ${listAllowed(allowedParameterNames)}. Allowed data: ${listAllowed(allowedDataNames)}.`
+        );
+    });
+
+    Object.entries(parameterConfig).forEach(([name, config]) => {
+        const hasValue = Object.prototype.hasOwnProperty.call(parameters, name);
+        const hasDefault = config.default !== undefined;
+        const optional = config.optional === true;
+
+        if (!hasValue && !hasDefault && !optional) {
+            throw new InputValidationError(`Missing required parameter '${name}'.`);
+        }
+    });
+
+    Object.entries(dataConfig).forEach(([name, config]) => {
+        const hasValue = Object.prototype.hasOwnProperty.call(data, name);
+        const optional = config.optional === true;
+
+        if (!hasValue && !optional) {
+            throw new InputValidationError(`Missing required data input '${name}'.`);
+        }
+    });
+
+    const input: {[name: string]: {parameters: {[name: string]: any}; data: {[name: string]: string}}} = {};
+    input[toolConfig.name] = { parameters, data };
+
+    const inputPath = `${inDir}/input.json`;
+    fs.writeFileSync(inputPath, JSON.stringify(input, null, 4));
+
+    return inputPath;
+};

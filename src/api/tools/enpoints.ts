@@ -2,6 +2,7 @@ import * as e from 'express';
 
 import { ReqTool, ReqTools } from './middleware';
 import * as run from '../../run';
+import { InputValidationError } from '../../parameter';
 
 
 export const addToolEndpoints = (app: e.Express, defaultResultPath?: string): e.Express => {
@@ -46,13 +47,22 @@ export const addToolEndpoints = (app: e.Express, defaultResultPath?: string): e.
         }
 
         // run the tool
-        const response = await run.runTool(tool, opts, runArgs)
+        try {
+            const response = await run.runTool(tool, opts, runArgs)
 
-        // return 
-        res.status(200).json({
-            message: `Run of tool '${tool.name}' finished.`,
-            output: response
-        })
+            // return 
+            res.status(200).json({
+                message: `Run of tool '${tool.name}' finished.`,
+                output: response
+            })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Unknown error'
+            const status = error instanceof InputValidationError ? 400 : 500
+            res.status(status).json({
+                message: `Run of tool '${tool.name}' failed.`,
+                error: message
+            })
+        }
     })
 
     app.post('/tools/:toolName/run', async (req, res) => {
@@ -74,13 +84,22 @@ export const addToolEndpoints = (app: e.Express, defaultResultPath?: string): e.
         }
 
         // run the tool
-        const response = await run.runTool(tool, opts, args)
+        try {
+            const response = await run.runTool(tool, opts, args)
 
-        // return 
-        res.status(200).json({
-            message: `Run of tool '${tool.name}' finished.`,
-            output: response
-        })
+            // return 
+            res.status(200).json({
+                message: `Run of tool '${tool.name}' finished.`,
+                output: response
+            })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Unknown error'
+            const status = error instanceof InputValidationError ? 400 : 500
+            res.status(status).json({
+                message: `Run of tool '${tool.name}' failed.`,
+                error: message
+            })
+        }
 
     })
 

@@ -10,7 +10,7 @@ import { performance } from 'perf_hooks';
 
 import docker from './docker';
 import { ToolConfig } from './models/ToolConfig';
-import { buildParameterFile } from './parameter';
+import { buildInputFile } from './parameter';
 
 
 const getImageTags = async (prefix: string[] | string = 'tbr_'): Promise<string[]> => {
@@ -70,6 +70,19 @@ export interface RunOptions {
     resultPath?: string
 }
 
+export const buildContainerOptions = (tool: ToolConfig, inDir: string, outDir: string): ContainerCreateOptions => {
+    return {
+        Env: ['PARAM_FILE=/in/input.json', `RUN_TOOL=${tool.name}`],
+        Tty: false,
+        HostConfig: {
+            Binds: [
+                `${path.resolve(inDir)}:/in`,
+                `${path.resolve(outDir)}:/out`
+            ]
+        }
+    };
+};
+
 export const runTool = async (tool: ToolConfig, options: RunOptions= {}, args: {}= {}): Promise<string> => {
     // handle the paths
     let basePath: string;
@@ -86,23 +99,14 @@ export const runTool = async (tool: ToolConfig, options: RunOptions= {}, args: {
     if (!fs.existsSync(outDir)) fs.mkdirSync(outDir)
 
     // build the parameterization
-    const paramPath = buildParameterFile(args, inDir, tool)
+    buildInputFile(args, inDir, tool)
 
     // capture the streams
     const stdout = new WritableStream()
     const stderr = new WritableStream()
 
     // build the options
-    const opts: ContainerCreateOptions = {
-        Env: ['PARAM_FILE=/in/parameters.json', `RUN_TOOL=${tool.name}`],
-        Tty: false,
-        HostConfig: {
-            Binds: [
-                `${path.resolve(inDir)}:/in`,
-                `${path.resolve(outDir)}:/out`
-            ]
-        }
-    }
+    const opts = buildContainerOptions(tool, inDir, outDir)
 
     // run and get the container
     const t1 = performance.now()
